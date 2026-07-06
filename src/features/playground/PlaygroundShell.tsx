@@ -8,6 +8,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  ArrowRight,
   ChevronDown,
   Download,
   FileCode2,
@@ -19,6 +20,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Search,
   TerminalSquare,
   X,
 } from "lucide-react";
@@ -265,6 +267,7 @@ const MAX_LOCAL_EXECUTION_CACHE_ENTRIES = 20;
 const prewarmableExecutionLanguages: LanguageId[] = ["java", "python", "cpp"];
 const webCorePresetDefinitions = getWebCorePresetDefinitions();
 const webCoreSuggestedPackages = getWebCoreSuggestedPackages();
+const emptyStateHint = "Write code and press Run. Output appears here.";
 const defaultWebCoreFileNames = {
   markup: "index.html",
   script: "script.js",
@@ -432,21 +435,6 @@ function canManuallyManageRuntimeDependencies(language: RemoteDependencyLanguage
   return language !== "cpp";
 }
 
-function getRuntimeDependencyPrompt(language: RemoteDependencyLanguage) {
-  switch (language) {
-    case "javascript":
-      return "Add npm package (examples: axios, zod, react@19.2.0)";
-    case "python":
-      return "Add Python package (examples: requests, numpy==2.2.5, Pillow)";
-    case "java":
-      return "Add Maven dependency (example: com.google.code.gson:gson:2.11.0)";
-    case "go":
-      return "Add Go module (example: github.com/gin-gonic/gin)";
-    case "cpp":
-      return "C++ external libraries come from the sandbox image, so manual package install is not available here.";
-  }
-}
-
 function getRuntimeDependencyHint(language: RemoteDependencyLanguage) {
   switch (language) {
     case "javascript":
@@ -459,6 +447,36 @@ function getRuntimeDependencyHint(language: RemoteDependencyLanguage) {
       return "Go standard packages stay builtin; external modules can be linked from imports.";
     case "cpp":
       return "Includes are tracked for clarity, but native libraries still belong in the sandbox image itself.";
+  }
+}
+
+function getRuntimeDependencyStatus(language: RemoteDependencyLanguage) {
+  switch (language) {
+    case "javascript":
+      return "npm · auto-link enabled";
+    case "python":
+      return "pip · tracked for secure runs";
+    case "java":
+      return "maven · coordinates supported";
+    case "go":
+      return "go modules · import link ready";
+    case "cpp":
+      return "native includes · image managed";
+  }
+}
+
+function getRuntimeDependencySearchPlaceholder(language: RemoteDependencyLanguage) {
+  switch (language) {
+    case "javascript":
+      return "Search npm packages...";
+    case "python":
+      return "Search Python packages...";
+    case "java":
+      return "Search Maven coordinates...";
+    case "go":
+      return "Search Go modules...";
+    case "cpp":
+      return "Search detected includes...";
   }
 }
 
@@ -1118,6 +1136,37 @@ function LanguageGlyph({
   );
 }
 
+function PlaygroundEmptyStateBadge({ option }: { option: LanguageOption }) {
+  const isJavascript = option.id === "javascript";
+
+  return (
+    <div className="relative flex h-[78px] w-[78px] items-center justify-center">
+      <div
+        className="absolute inset-0 rounded-full blur-2xl"
+        style={{
+          background: `radial-gradient(circle, rgba(${option.accentRgb},0.22), transparent 70%)`,
+        }}
+      />
+      {isJavascript ? (
+        <div
+          className="relative flex h-[52px] w-[52px] items-center justify-center rounded-[15px] bg-[#f7df1e]"
+          style={{
+            boxShadow: "0 12px 26px rgba(247,223,30,0.18), inset 0 1px 0 rgba(255,255,255,0.28)",
+          }}
+        >
+          <span className="font-mono text-[22px] font-bold tracking-[-0.12em] text-black">JS</span>
+        </div>
+      ) : option.iconPath ? (
+        <div className="relative">
+          <LanguageGlyph option={option} size={42} className="h-[42px] w-[42px] object-contain drop-shadow-[0_8px_18px_rgba(0,0,0,0.24)]" />
+        </div>
+      ) : (
+        <span className="relative font-mono text-[28px] font-semibold text-white">{option.icon}</span>
+      )}
+    </div>
+  );
+}
+
 function PanelShell({
   children,
   className = "",
@@ -1155,6 +1204,8 @@ export function PlaygroundShell() {
   const [isPlaygroundFullscreen, setIsPlaygroundFullscreen] = useState(false);
   const [isWebCoreActionsOpen, setIsWebCoreActionsOpen] = useState(false);
   const [isRuntimeDependenciesOpen, setIsRuntimeDependenciesOpen] = useState(false);
+  const [webCorePackageQuery, setWebCorePackageQuery] = useState("");
+  const [runtimeDependencyQuery, setRuntimeDependencyQuery] = useState("");
   const [webCoreActionsPosition, setWebCoreActionsPosition] = useState<{ top: number; left: number } | null>(null);
   const [runtimeDependenciesPosition, setRuntimeDependenciesPosition] = useState<{ top: number; left: number } | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -1168,6 +1219,8 @@ export function PlaygroundShell() {
   const [previewDoc, setPreviewDoc] = useState("");
   const [sqlTables, setSqlTables] = useState<SqlResultTable[]>([]);
   const [execTimeMs, setExecTimeMs] = useState<number | null>(null);
+  const [emptyStateHintCharCount, setEmptyStateHintCharCount] = useState(0);
+  const [isEmptyStateHintFading, setIsEmptyStateHintFading] = useState(false);
   const [hasRestoredPlaygroundState, setHasRestoredPlaygroundState] = useState(false);
   const playgroundRootRef = useRef<HTMLDivElement | null>(null);
   const runStartRef = useRef<number>(0);
@@ -1208,6 +1261,53 @@ export function PlaygroundShell() {
         normalizeManagedDependencySpecifier(activeRuntimeLanguage, detectedImport.packageName),
       ),
   );
+  const normalizedRuntimeDependencyQuery = runtimeDependencyQuery.trim().toLowerCase();
+  const filteredRuntimeDependencies = normalizedRuntimeDependencyQuery
+    ? syncedRuntimeDependencies.filter((dependency) =>
+        `${dependency.name} ${dependency.specifier}`.toLowerCase().includes(normalizedRuntimeDependencyQuery),
+      )
+    : syncedRuntimeDependencies;
+  const filteredDetectedRuntimeImports = normalizedRuntimeDependencyQuery
+    ? detectedRuntimeImports.filter((detectedImport) =>
+        `${detectedImport.label} ${detectedImport.detail} ${detectedImport.packageName} ${detectedImport.specifier}`
+          .toLowerCase()
+          .includes(normalizedRuntimeDependencyQuery),
+      )
+    : detectedRuntimeImports;
+  const emptyStateHintText = emptyStateHint.slice(0, emptyStateHintCharCount);
+  const normalizedWebCorePackageQuery = webCorePackageQuery.trim().toLowerCase();
+  const filteredWebCorePackages = normalizedWebCorePackageQuery
+    ? htmlWorkspace.packages.filter((pkg) =>
+        `${pkg.name} ${pkg.specifier}`.toLowerCase().includes(normalizedWebCorePackageQuery),
+      )
+    : htmlWorkspace.packages;
+  const filteredWebCoreSuggestedPackages = normalizedWebCorePackageQuery
+    ? webCoreSuggestedPackages.filter((pkg) =>
+        `${pkg.label} ${pkg.description} ${pkg.specifier}`.toLowerCase().includes(normalizedWebCorePackageQuery),
+      )
+    : webCoreSuggestedPackages;
+  const canManageRuntimeDependencies = activeRuntimeLanguage
+    ? canManuallyManageRuntimeDependencies(activeRuntimeLanguage)
+    : false;
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      if (isEmptyStateHintFading) {
+        setEmptyStateHintCharCount(0);
+        setIsEmptyStateHintFading(false);
+        return;
+      }
+
+      if (emptyStateHintCharCount < emptyStateHint.length) {
+        setEmptyStateHintCharCount((current) => current + 1);
+        return;
+      }
+
+      setIsEmptyStateHintFading(true);
+    }, isEmptyStateHintFading ? 220 : emptyStateHintCharCount < emptyStateHint.length ? 42 : 1400);
+
+    return () => window.clearTimeout(timeout);
+  }, [emptyStateHintCharCount, isEmptyStateHintFading]);
 
   useEffect(() => {
     if (!isAuthLoaded) {
@@ -1693,21 +1793,12 @@ export function PlaygroundShell() {
     });
   }, [currentHtmlFile?.kind]);
 
-  const addHtmlWorkspacePackage = useCallback(() => {
-    const promptedSpecifier = window.prompt(
-      'Add package (examples: react, react@19, three, tailwindcss@4, @supabase/supabase-js)',
-      "",
-    );
-
-    if (promptedSpecifier === null) {
-      return;
-    }
-
-    const specifier = normalizeHtmlWorkspacePackageSpecifier(promptedSpecifier);
+  const upsertHtmlWorkspacePackage = useCallback((rawSpecifier: string) => {
+    const specifier = normalizeHtmlWorkspacePackageSpecifier(rawSpecifier);
     const name = getHtmlWorkspacePackageName(specifier);
 
     if (!specifier || !name) {
-      return;
+      return false;
     }
 
     setHtmlWorkspace((current) => {
@@ -1764,7 +1855,18 @@ export function PlaygroundShell() {
           : [...current.packages, nextPackage],
       };
     });
+    return true;
   }, []);
+
+  const submitWebCorePackageQuery = useCallback(() => {
+    if (!webCorePackageQuery.trim()) {
+      return;
+    }
+
+    if (upsertHtmlWorkspacePackage(webCorePackageQuery)) {
+      setWebCorePackageQuery("");
+    }
+  }, [upsertHtmlWorkspacePackage, webCorePackageQuery]);
 
   const applyWebCorePreset = useCallback((presetId: WebCorePresetId) => {
     const preset = webCorePresetDefinitions.find((entry) => entry.id === presetId) ?? webCorePresetDefinitions[0];
@@ -1781,29 +1883,23 @@ export function PlaygroundShell() {
     }));
   }, []);
 
-  const addRuntimeDependency = useCallback(() => {
+  const upsertRuntimeDependency = useCallback((rawSpecifier: string) => {
     if (!activeRuntimeLanguage) {
-      return;
+      return false;
     }
 
     if (!canManuallyManageRuntimeDependencies(activeRuntimeLanguage)) {
       setOutputStr(getRuntimeDependencyHint(activeRuntimeLanguage));
       setErrorStr("");
       setActiveTab("output");
-      return;
+      return false;
     }
 
-    const promptedSpecifier = window.prompt(getRuntimeDependencyPrompt(activeRuntimeLanguage), "");
-
-    if (promptedSpecifier === null) {
-      return;
-    }
-
-    const specifier = normalizeManagedDependencySpecifier(activeRuntimeLanguage, promptedSpecifier);
+    const specifier = normalizeManagedDependencySpecifier(activeRuntimeLanguage, rawSpecifier);
     const name = inferManagedDependencyName(activeRuntimeLanguage, specifier);
 
     if (!specifier || !name) {
-      return;
+      return false;
     }
 
     setRuntimeDependencies((current) => {
@@ -1826,7 +1922,18 @@ export function PlaygroundShell() {
           : [...current[activeRuntimeLanguage], nextDependency],
       };
     });
+    return true;
   }, [activeRuntimeLanguage]);
+
+  const submitRuntimeDependencyQuery = useCallback(() => {
+    if (!runtimeDependencyQuery.trim()) {
+      return;
+    }
+
+    if (upsertRuntimeDependency(runtimeDependencyQuery)) {
+      setRuntimeDependencyQuery("");
+    }
+  }, [runtimeDependencyQuery, upsertRuntimeDependency]);
 
   const linkDetectedRuntimeImport = useCallback(
     (detectedImport: DetectedRuntimeImport) => {
@@ -2276,12 +2383,101 @@ export function PlaygroundShell() {
     : hasErrors
       ? "bg-rose-300"
       : "bg-emerald-300";
+  const outputFooterLabel =
+    activeTab === "output"
+      ? "Output stream"
+      : activeTab === "errors"
+        ? "Diagnostics"
+        : "Standard input";
+  const outputFooterNote =
+    activeTab === "output"
+      ? execTimeMs !== null
+        ? `Last run settled in ${execTimeMs}ms.`
+        : "Run code and the stream will land here."
+      : activeTab === "errors"
+        ? hasErrors
+          ? "Runtime and compiler issues collect here."
+          : "No active runtime issues right now."
+        : inputStr.trim().length > 0
+          ? "Input buffer is ready for the next run."
+          : "Keep one value per line for multi-read programs.";
+  const outputFooterPill =
+    activeTab === "output"
+      ? execTimeMs !== null
+        ? `${execTimeMs} ms`
+        : "Ready"
+      : activeTab === "errors"
+        ? hasErrors
+          ? "Alerts"
+          : "Clean"
+        : inputStr.trim().length > 0
+          ? "Loaded"
+          : "Idle";
+  const outputFooterToneClass =
+    activeTab === "output"
+      ? "text-cyan-200"
+      : activeTab === "errors"
+        ? hasErrors
+          ? "text-rose-200"
+          : "text-emerald-200"
+        : "text-violet-200";
+  const outputFooterPillClass =
+    activeTab === "output"
+      ? "border-cyan-400/[0.12] bg-cyan-400/[0.06] text-cyan-100"
+      : activeTab === "errors"
+        ? hasErrors
+          ? "border-rose-400/[0.12] bg-rose-400/[0.06] text-rose-100"
+          : "border-emerald-400/[0.12] bg-emerald-400/[0.06] text-emerald-100"
+        : "border-violet-400/[0.12] bg-violet-400/[0.06] text-violet-100";
   const editorContextLabel =
     activeLang === "html"
       ? "WebCore"
       : activeLang === "sql"
         ? "SQLite"
         : lang.runtime;
+  const outputLines = outputStr.split(/\r?\n/);
+  const explicitAllPassedLineIndex = outputLines.findIndex((line) =>
+    /all(?:\s+\d+)?\s+tests?\s+passed/i.test(line),
+  );
+  const explicitAllPassedCountMatch =
+    explicitAllPassedLineIndex >= 0
+      ? outputLines[explicitAllPassedLineIndex]?.match(/all\s+(\d+)\s+tests?\s+passed/i)
+      : null;
+  const memoryMatch = outputLines
+    .map((line) => line.match(/memory[:\s]+([\d.]+)\s*(mb|mib)/i) ?? line.match(/\b([\d.]+)\s*(mb|mib)\b/i))
+    .find(Boolean);
+  const visibleOutputLines = outputLines.filter(
+    (line, index) => !(explicitAllPassedLineIndex >= 0 && index === explicitAllPassedLineIndex),
+  );
+  const successfulTestLines = visibleOutputLines.filter((line) => line.trim().startsWith("✓"));
+  const nonEmptyVisibleOutputLines = visibleOutputLines.filter((line) => line.trim().length > 0);
+  const shouldShowAllPassedSummary =
+    nonEmptyVisibleOutputLines.length > 0 &&
+    !hasErrors &&
+    (explicitAllPassedLineIndex >= 0 ||
+      (successfulTestLines.length > 0 &&
+        nonEmptyVisibleOutputLines.every((line) => line.trim().startsWith("✓"))));
+  const allPassedCount =
+    explicitAllPassedCountMatch?.[1] !== undefined
+      ? Number(explicitAllPassedCountMatch[1])
+      : successfulTestLines.length;
+  const parsedMemoryLabel = memoryMatch ? `${memoryMatch[1]}${memoryMatch[2].toUpperCase()}` : null;
+  const allPercentileMatches = outputStr.match(/(\d+(?:\.\d+)?)%/g) ?? [];
+  const runtimePercentileMatch = outputStr.match(/beats\s+(\d+(?:\.\d+)?)%/i);
+  const memoryPercentileMatch = outputStr.match(/memory[^%\n]*?(\d+(?:\.\d+)?)%/i);
+  const runtimePercentile = runtimePercentileMatch
+    ? Number(runtimePercentileMatch[1])
+    : allPercentileMatches[0]
+      ? Number(allPercentileMatches[0].replace("%", ""))
+      : null;
+  const memoryPercentile = memoryPercentileMatch
+    ? Number(memoryPercentileMatch[1])
+    : allPercentileMatches[1]
+      ? Number(allPercentileMatches[1].replace("%", ""))
+      : null;
+  const complexityTokens = Array.from(outputStr.matchAll(/\bO\([^)]*\)/g), (match) => match[0]);
+  const timeComplexity = complexityTokens[0] ?? "O(?)";
+  const spaceComplexity = complexityTokens[1] ?? "O(?)";
 
   const renderOutput = () => {
     if (activeLang === "html" && hasRun) {
@@ -2363,25 +2559,139 @@ export function PlaygroundShell() {
     }
 
     if (hasRun && outputStr) {
+      const parsedLines = visibleOutputLines.map((line, index) => {
+        const trimmedLine = line.trim();
+
+        if (!trimmedLine) {
+          return {
+            key: `blank-${index}`,
+            content: "",
+            info: null as string | null,
+            prefix: null as "✓" | "⚠" | "✕" | null,
+          };
+        }
+
+        const prefix = trimmedLine.startsWith("✓")
+          ? "✓"
+          : trimmedLine.startsWith("⚠")
+            ? "⚠"
+            : trimmedLine.startsWith("✕")
+              ? "✕"
+              : null;
+
+        const body = prefix ? trimmedLine.slice(prefix.length).trimStart() : line;
+        const timingMatch = body.match(/^(.*?)(?:\s+(\d+(?:\.\d+)?ms))$/i);
+
+        return {
+          key: `line-${index}`,
+          content: timingMatch ? timingMatch[1] : body,
+          info: timingMatch ? timingMatch[2] : null,
+          prefix,
+        };
+      });
+
       return (
-        <div className="flex h-full min-h-0 flex-col p-4">
-          <div className="mb-4 flex items-center justify-between font-sans tracking-tight">
-            <div className="flex items-center gap-2">
-              <div className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></div>
-              <span className="text-[9px] font-bold uppercase tracking-[0.2em] text-zinc-300">Output</span>
-            </div>
-            {execTimeMs !== null ? (
-              <span className="text-[10px] text-zinc-400" style={{ fontFamily: '"JetBrains Mono", monospace' }}>
-                {execTimeMs}ms
-              </span>
-            ) : null}
+        <div className="output-content flex h-full min-h-0 flex-col overflow-y-auto p-5">
+          <div className="mb-4 flex items-center gap-2">
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-[#34d399]"
+              style={{
+                animation: "output-status-pulse 2s infinite",
+                boxShadow: "0 0 6px #34d399",
+              }}
+            />
+            <span className="text-[11px] text-[#4a5568]">Execution complete</span>
           </div>
-          <pre 
-            className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-2xl border border-white/[0.07] bg-[#121d2d] px-4 py-3 text-[12.5px] font-medium leading-7 text-slate-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)] [overflow-wrap:anywhere]"
-            style={{ fontFamily: '"JetBrains Mono", monospace' }}
-          >
-            {outputStr}
-          </pre>
+
+          <div className="min-h-0 flex-1">
+            {parsedLines.map((line) => {
+              if (!line.prefix && !line.content && !line.info) {
+                return <div key={line.key} className="min-h-[14px]" />;
+              }
+
+              const prefixColor =
+                line.prefix === "✓"
+                  ? "#34d399"
+                  : line.prefix === "⚠"
+                    ? "#fbbf24"
+                    : line.prefix === "✕"
+                      ? "#f87171"
+                      : null;
+              return (
+                <div key={line.key} className="out-line mb-[5px] flex items-start gap-2.5 py-1">
+                  {line.prefix ? (
+                    <span className="mt-0.5 shrink-0 text-[12.5px] font-semibold" style={{ color: prefixColor ?? "#e8edf5" }}>
+                      {line.prefix}
+                    </span>
+                  ) : (
+                    <span className="w-0 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[12.5px] text-[#e8edf5] [overflow-wrap:anywhere]">
+                    {line.content}
+                  </span>
+                  {line.info ? (
+                    <span className="ml-auto shrink-0 text-[11px] text-[#4da6ff]">{line.info}</span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+
+          {shouldShowAllPassedSummary ? (
+            <div className="mt-[14px] rounded-[10px] border border-[rgba(52,211,153,0.18)] bg-[rgba(52,211,153,0.07)] px-[14px] py-3">
+              <div className="flex items-center gap-2 text-[#34d399]">
+                <span className="text-[13px] font-bold">✓</span>
+                <span className="text-[13px] font-bold">
+                  All {allPassedCount} test{allPassedCount === 1 ? "" : "s"} passed
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-[#4a5568]">
+                Runtime: {execTimeMs ?? 0}ms
+                {" · "}
+                Memory: {parsedMemoryLabel ?? "--"}
+              </p>
+            </div>
+          ) : null}
+
+          <div className="perf-bar mt-4 border-t border-white/[0.07] pt-[14px]">
+            <p className="mb-[10px] font-sans text-[11px] text-[#4a5568]">Performance Analysis</p>
+
+            <div className="perf-row mb-2 flex items-center gap-2.5">
+              <span className="w-[70px] shrink-0 font-sans text-[11px] text-[#8b9ab5]">Runtime</span>
+              <div className="h-1 flex-1 overflow-hidden rounded-[10px] bg-[#111827]">
+                <div
+                  className="h-full rounded-[10px] transition-all duration-700 ease-out"
+                  style={{
+                    background: "linear-gradient(90deg, #4da6ff, #a78bfa)",
+                    width: `${Math.max(0, Math.min(runtimePercentile ?? 0, 100))}%`,
+                  }}
+                />
+              </div>
+              <span className="shrink-0 text-[11px] font-semibold text-[#e8edf5]">
+                {execTimeMs ?? 0}ms
+              </span>
+            </div>
+
+            <div className="perf-row mb-2 flex items-center gap-2.5">
+              <span className="w-[70px] shrink-0 font-sans text-[11px] text-[#8b9ab5]">Memory</span>
+              <div className="h-1 flex-1 overflow-hidden rounded-[10px] bg-[#111827]">
+                <div
+                  className="h-full rounded-[10px] transition-all duration-700 ease-out"
+                  style={{
+                    background: "linear-gradient(90deg, #22d3ee, #a78bfa)",
+                    width: `${Math.max(0, Math.min(memoryPercentile ?? 0, 100))}%`,
+                  }}
+                />
+              </div>
+              <span className="shrink-0 text-[11px] font-semibold text-[#e8edf5]">
+                {parsedMemoryLabel ?? "--"}
+              </span>
+            </div>
+
+            <p className="font-sans text-[10.5px] text-[#4a5568]">
+              Beats {runtimePercentile !== null ? `${runtimePercentile}%` : "--%"} of submissions — {timeComplexity} time · {spaceComplexity} space
+            </p>
+          </div>
         </div>
       );
     }
@@ -2399,42 +2709,66 @@ export function PlaygroundShell() {
     }
 
     return (
-      <div className="flex h-full flex-col items-center justify-center p-8 text-center font-sans tracking-tight">
-        <div className="relative mb-8 flex items-center justify-center">
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="h-32 w-32 animate-pulse rounded-full bg-fuchsia-500/15 blur-2xl flex-shrink-0" />
-            <div className="absolute h-32 w-32 animate-pulse rounded-full bg-cyan-500/10 blur-2xl translate-x-4 flex-shrink-0" style={{ animationDelay: '2s' }} />
+      <div className="flex h-full items-center justify-center px-6 font-sans tracking-tight sm:px-8">
+        <div className="relative mx-auto w-full max-w-[430px] text-center">
+          <div
+            className="pointer-events-none absolute left-1/2 top-6 h-28 w-28 -translate-x-1/2 rounded-full blur-3xl"
+            style={{
+              background: `radial-gradient(circle, rgba(${lang.accentRgb},0.18), transparent 72%)`,
+            }}
+          />
+
+          <div className="relative">
+            <motion.div
+              animate={{ opacity: [0.94, 1, 0.94], y: [0, -2, 0] }}
+              transition={{ duration: 4.2, repeat: Number.POSITIVE_INFINITY, ease: "easeInOut" }}
+              className="mt-1 flex justify-center"
+            >
+              <PlaygroundEmptyStateBadge option={lang} />
+            </motion.div>
+
+            <motion.h3
+              animate={{ color: ["#8eb8ff", "#b8c6ff", "#9fd4ff", "#f3d86a", "#8eb8ff"] }}
+              transition={{ duration: 8, repeat: Number.POSITIVE_INFINITY, ease: "easeInOut" }}
+              className="font-display mt-5 text-[25px] font-semibold leading-tight tracking-[-0.02em] sm:text-[29px]"
+            >
+              Ready to execute{" "}
+              <motion.span
+                animate={{ color: ["#bfd7ff", "#d8c7ff", "#7ee0a8", "#f7df1e", "#bfd7ff"] }}
+                transition={{ duration: 8, repeat: Number.POSITIVE_INFINITY, ease: "easeInOut" }}
+              >
+                {lang.label}
+              </motion.span>
+            </motion.h3>
+
+            <div className="mt-3 flex justify-center">
+              <p
+                className={`font-display min-h-[24px] max-w-[340px] text-[14px] font-medium leading-[1.7] tracking-[0.01em] text-[#7ee0a8] transition-opacity duration-200 ${
+                  isEmptyStateHintFading ? "opacity-35" : "opacity-100"
+                }`}
+              >
+                {emptyStateHintText}
+                <span className="ml-1 inline-block h-[14px] w-[1.5px] animate-pulse rounded-full bg-[#7ee0a8] align-[-0.08em]" />
+              </p>
+            </div>
           </div>
-          <motion.div
-            animate={{ opacity: [0.8, 1, 0.8], y: [0, -4, 0] }}
-            transition={{ duration: 4, repeat: Number.POSITIVE_INFINITY, ease: "easeInOut" }}
-            className="relative flex h-20 w-20 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#050505] backdrop-blur-xl shadow-[0_0_40px_rgba(168,85,247,0.15)]"
-          >
-            <LanguageGlyph option={lang} size={36} className="opacity-90 grayscale-[0.2]" />
-          </motion.div>
         </div>
-        <h3 className="text-lg font-bold bg-gradient-to-r from-fuchsia-400 to-cyan-400 bg-clip-text text-transparent">
-          Ready to execute {lang.label}
-        </h3>
-        <p className="mt-3 max-w-[320px] text-[12px] leading-relaxed text-zinc-400">
-          Write your code in the editor and click Run Code. Output, errors, and previews will intelligently stream here.
-        </p>
       </div>
     );
   };
 
-  return (
-    <div
-      ref={playgroundRootRef}
-      className="relative flex h-full w-full flex-col overflow-hidden bg-[#020202] font-sans tracking-tight text-white"
-    >
+    return (
+      <div
+        ref={playgroundRootRef}
+        className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#020202] font-sans tracking-tight text-white"
+      >
       {remoteExecutionLanguages.includes(activeLang) &&
       activeRuntimeLanguage &&
       isRuntimeDependenciesOpen &&
       runtimeDependenciesPosition ? (
-        <div className="fixed inset-0 z-40 bg-[#020202]/84 backdrop-blur-[3px]" onClick={closeRuntimeDependencies}>
+        <div className="fixed inset-0 z-40 bg-transparent" onClick={closeRuntimeDependencies}>
           <div
-            className="absolute flex w-[380px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#09090d]/97 shadow-[0_30px_120px_rgba(0,0,0,0.58)]"
+            className="absolute flex w-[338px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[14px] border border-white/10 bg-[#040404] shadow-[0_16px_42px_rgba(0,0,0,0.42)]"
             onClick={(event) => event.stopPropagation()}
             style={{
               left: `${runtimeDependenciesPosition.left}px`,
@@ -2442,137 +2776,203 @@ export function PlaygroundShell() {
               top: `${runtimeDependenciesPosition.top}px`,
             }}
           >
-            <div className="border-b border-white/8 px-4 py-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Imports</p>
-                  <p className="mt-1 text-[13px] font-semibold text-white">{lang.label} setup</p>
-                  <p className="mt-1 max-w-[260px] text-[11px] leading-relaxed text-zinc-400">{getRuntimeDependencyHint(activeRuntimeLanguage)}</p>
+            <div
+              className="pointer-events-none absolute inset-x-0 top-0 h-12 opacity-60"
+              style={{
+                background: `linear-gradient(180deg, rgba(255,255,255,0.06), transparent 88%)`,
+              }}
+            />
+
+            <div className="relative border-b border-white/6 px-4 py-3">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-white/10 bg-[#090909] text-white"
+                  >
+                    {lang.iconPath ? (
+                      <Image
+                        alt={`${lang.label} icon`}
+                        className="h-[18px] w-[18px] object-contain"
+                        height={20}
+                        src={lang.iconPath}
+                        width={20}
+                      />
+                    ) : (
+                      <span className="text-base font-semibold leading-none">{lang.icon}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold tracking-tight text-white">Imports</p>
+                    <div className="mt-1 flex items-center gap-2 text-[11px] font-medium text-white">
+                      <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
+                      <span>{getRuntimeDependencyStatus(activeRuntimeLanguage)}</span>
+                    </div>
+                  </div>
                 </div>
                 <button
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.03] text-zinc-400 transition-colors duration-300 hover:border-white/20 hover:text-white"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-transparent text-white transition-colors duration-200 hover:border-white/20 hover:bg-white/[0.04] hover:text-white"
                   onClick={closeRuntimeDependencies}
                   type="button"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-4">
-              <div className="space-y-5 pr-1">
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-3 px-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Managed dependencies</p>
-                    {canManuallyManageRuntimeDependencies(activeRuntimeLanguage) ? (
-                      <button
-                        className="inline-flex items-center gap-1 rounded-full border border-emerald-400/15 bg-emerald-400/5 px-2.5 py-1 text-[10px] font-semibold text-emerald-100 transition-all duration-300 hover:border-emerald-300/25 hover:bg-emerald-400/10"
-                        onClick={addRuntimeDependency}
-                        type="button"
-                      >
-                        <Plus className="h-3 w-3" />
-                        Add
-                      </button>
-                    ) : null}
-                  </div>
+            <div className="border-b border-white/6 px-4 py-3">
+              <div className="flex items-center gap-2 rounded-[12px] border border-white/10 bg-[#090909] px-3 py-2.5">
+                <Search className="h-4 w-4 shrink-0 text-white" />
+                <input
+                  className="min-w-0 flex-1 bg-transparent text-[12px] font-medium text-white outline-none placeholder:text-white"
+                  onChange={(event) => setRuntimeDependencyQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      submitRuntimeDependencyQuery();
+                    }
+                  }}
+                  placeholder={getRuntimeDependencySearchPlaceholder(activeRuntimeLanguage)}
+                  value={runtimeDependencyQuery}
+                />
+                <button
+                  className="inline-flex h-6 shrink-0 items-center rounded-full border border-white/10 bg-white/[0.04] px-3 text-[10.5px] font-medium text-white transition-colors duration-200 hover:border-white/20 hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                  disabled={!canManageRuntimeDependencies || !runtimeDependencyQuery.trim()}
+                  onClick={submitRuntimeDependencyQuery}
+                  type="button"
+                >
+                  Add
+                </button>
+              </div>
+            </div>
 
-                  {syncedRuntimeDependencies.length > 0 ? (
-                    <div className="space-y-1">
-                      {syncedRuntimeDependencies.map((dependency) => (
+            <div className="min-h-0 overflow-y-auto px-4 py-3 [scrollbar-color:rgba(255,255,255,0.12)_transparent] [scrollbar-width:thin]">
+              <section>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-white">Pinned</p>
+                  <span className="text-[11px] font-medium text-white">{filteredRuntimeDependencies.length}</span>
+                </div>
+
+                {filteredRuntimeDependencies.length > 0 ? (
+                  <div className="mt-2 divide-y divide-white/6">
+                    {filteredRuntimeDependencies.map((dependency) => (
+                      <div
+                        key={dependency.id}
+                        className="flex items-center justify-between gap-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-[12px] font-medium text-white">{dependency.name}</p>
+                          <p className="mt-1 truncate text-[10.5px] font-medium text-white">{dependency.specifier}</p>
+                        </div>
+                        <button
+                          className="shrink-0 text-[10.5px] font-medium text-white transition-colors duration-200 hover:text-white"
+                          onClick={() => removeRuntimeDependency(dependency.id)}
+                          type="button"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[12px] font-medium leading-6 text-white">
+                    {normalizedRuntimeDependencyQuery
+                      ? "No pinned packages match this search."
+                      : "No packages pinned yet"}
+                  </p>
+                )}
+              </section>
+
+              <section className="mt-4 border-t border-white/6 pt-4">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-white">Auto-detected</p>
+                  <span className="text-[11px] font-medium text-white">
+                    {filteredDetectedRuntimeImports.length > 0 ? `${filteredDetectedRuntimeImports.length} found` : ""}
+                  </span>
+                </div>
+
+                {filteredDetectedRuntimeImports.length > 0 ? (
+                  <div className="mt-2 divide-y divide-white/6">
+                    {filteredDetectedRuntimeImports.map((detectedImport) => {
+                      const isLinked = linkedRuntimeDependencySpecifiers.has(
+                        normalizeManagedDependencySpecifier(activeRuntimeLanguage, detectedImport.packageName),
+                      );
+
+                      return (
                         <div
-                          key={dependency.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-white/6 bg-white/[0.02] px-3 py-2.5"
+                          key={`${detectedImport.kind}:${detectedImport.specifier}`}
+                          className="flex items-center justify-between gap-3 py-2.5"
                         >
                           <div className="min-w-0">
-                            <p className="truncate text-[12px] font-semibold text-white">{dependency.name}</p>
-                            <p className="truncate text-[10px] text-zinc-500">{dependency.specifier}</p>
+                            <p className="truncate text-[12px] font-medium text-white">{detectedImport.label}</p>
+                            <p className="mt-1 truncate text-[10.5px] font-medium text-white">{detectedImport.detail}</p>
                           </div>
-                          <button
-                            className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-500 transition-colors duration-300 hover:text-rose-200"
-                            onClick={() => removeRuntimeDependency(dependency.id)}
-                            type="button"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] px-3 py-3 text-[11px] leading-relaxed text-zinc-500">
-                      No managed dependencies yet. CodeOrbit can auto-link many imports on the next run, and you can pin package names here when you want more control.
-                    </div>
-                  )}
-                </section>
-
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-3 px-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Detected imports</p>
-                    <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
-                      {detectedRuntimeImports.length} found
-                    </span>
-                  </div>
-
-                  {detectedRuntimeImports.length > 0 ? (
-                    <div className="space-y-1">
-                      {detectedRuntimeImports.map((detectedImport) => {
-                        const isLinked = linkedRuntimeDependencySpecifiers.has(
-                          normalizeManagedDependencySpecifier(activeRuntimeLanguage, detectedImport.packageName),
-                        );
-
-                        return (
-                          <div
-                            key={`${detectedImport.kind}:${detectedImport.specifier}`}
-                            className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 transition-all duration-300 hover:bg-white/[0.04]"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate text-[12px] font-semibold text-white">{detectedImport.label}</p>
-                              <p className="truncate text-[10px] text-zinc-500">{detectedImport.detail}</p>
-                            </div>
-                            {detectedImport.canAutoAdd ? (
-                              isLinked ? (
-                                <span className="shrink-0 rounded-full border border-emerald-400/20 bg-emerald-400/8 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-emerald-100">
-                                  Linked
-                                </span>
-                              ) : (
-                                <button
-                                  className="shrink-0 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-300 transition-colors duration-300 hover:border-emerald-300/25 hover:text-emerald-100"
-                                  onClick={() => linkDetectedRuntimeImport(detectedImport)}
-                                  type="button"
-                                >
-                                  Add
-                                </button>
-                              )
-                            ) : (
-                              <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
-                                {detectedImport.kind}
+                          {detectedImport.canAutoAdd ? (
+                            isLinked ? (
+                              <span className="shrink-0 text-[10.5px] font-medium text-white">
+                                Linked
                               </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] px-3 py-3 text-[11px] leading-relaxed text-zinc-500">
-                      Start typing imports in the editor and they will show up here for quicker linking and cleaner runs.
-                    </div>
-                  )}
-                </section>
+                            ) : (
+                              <button
+                                className="shrink-0 text-[10.5px] font-medium text-white transition-colors duration-200 hover:text-white"
+                                onClick={() => linkDetectedRuntimeImport(detectedImport)}
+                                type="button"
+                              >
+                                Add
+                              </button>
+                            )
+                          ) : (
+                            <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.08em] text-white">
+                              {detectedImport.kind}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[12px] font-medium leading-6 text-white">
+                    {normalizedRuntimeDependencyQuery
+                      ? "Nothing matched this search."
+                      : "Imports appear here on run"}
+                  </p>
+                )}
+              </section>
 
-                {pendingDetectedRuntimeImports.length > 0 ? (
-                  <section className="rounded-2xl border border-cyan-400/10 bg-cyan-400/5 px-3 py-3 text-[11px] leading-relaxed text-cyan-100">
-                    {pendingDetectedRuntimeImports.length} external import{pendingDetectedRuntimeImports.length === 1 ? "" : "s"} can be auto-linked on the next run.
-                  </section>
-                ) : null}
-              </div>
+              {pendingDetectedRuntimeImports.length > 0 && !normalizedRuntimeDependencyQuery ? (
+                <div className="mt-3">
+                  <p className="text-[11px] font-medium leading-6 text-white">
+                    <span className="text-white">Auto-link queued.</span> {pendingDetectedRuntimeImports.length} unresolved import
+                    {pendingDetectedRuntimeImports.length === 1 ? "" : "s"} can be linked on the next run.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-white/6 px-4 py-3 text-[12px]">
+              <span className="flex min-w-0 items-center gap-2 truncate text-white">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: "rgba(255,255,255,0.8)" }}
+                />
+                {lang.runtime}
+              </span>
+              <button
+                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-white transition-colors duration-200 hover:text-white"
+                onClick={closeRuntimeDependencies}
+                type="button"
+              >
+                Run to resolve
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         </div>
       ) : null}
 
       {activeLang === "html" && isWebCoreActionsOpen && webCoreActionsPosition ? (
-        <div className="fixed inset-0 z-40 bg-[#020202]/84 backdrop-blur-[3px]" onClick={closeWebCoreActions}>
+        <div className="fixed inset-0 z-40 bg-[#020202]/84 backdrop-blur-[8px]" onClick={closeWebCoreActions}>
           <div
-            className="absolute flex w-[380px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#09090d]/97 shadow-[0_30px_120px_rgba(0,0,0,0.58)]"
+            className="absolute flex w-[436px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-[24px] border border-white/8 bg-[#0b111a]/[0.98] shadow-[0_30px_120px_rgba(0,0,0,0.58)]"
             onClick={(event) => event.stopPropagation()}
             style={{
               left: `${webCoreActionsPosition.left}px`,
@@ -2580,34 +2980,93 @@ export function PlaygroundShell() {
               top: `${webCoreActionsPosition.top}px`,
             }}
           >
-            <div className="border-b border-white/8 px-4 py-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Files</p>
-                  <p className="mt-1 text-[13px] font-semibold text-white">{editorFilename}</p>
+            <div
+              className="pointer-events-none absolute inset-x-0 top-0 h-28 opacity-80"
+              style={{
+                background: `linear-gradient(180deg, rgba(${lang.accentRgb},0.16), transparent 72%), radial-gradient(circle at top left, rgba(${lang.accentRgb},0.22), transparent 55%)`,
+              }}
+            />
+
+            <div className="relative border-b border-white/6 px-6 py-5">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] border border-white/8 bg-[#101827] text-white"
+                    style={{
+                      boxShadow: `0 14px 36px rgba(${lang.accentRgb},0.16)`,
+                    }}
+                  >
+                    {lang.iconPath ? (
+                      <Image
+                        alt={`${lang.label} icon`}
+                        className="h-5 w-5 object-contain"
+                        height={20}
+                        src={lang.iconPath}
+                        width={20}
+                      />
+                    ) : (
+                      <span className="text-base font-semibold leading-none">{lang.icon}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[18px] font-semibold tracking-tight text-white">Imports</p>
+                    <div className="mt-1 flex items-center gap-2 text-[12px] text-zinc-500">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                        style={{ boxShadow: "0 0 10px rgba(52,211,153,0.7)" }}
+                      />
+                      <span>browser packages · import map ready</span>
+                    </div>
+                  </div>
                 </div>
                 <button
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.03] text-zinc-400 transition-colors duration-300 hover:border-white/20 hover:text-white"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/8 bg-white/[0.02] text-zinc-500 transition-colors duration-200 hover:border-white/16 hover:bg-white/[0.04] hover:text-zinc-200"
                   onClick={closeWebCoreActions}
                   type="button"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-4">
-              <div className="space-y-5 pr-1">
-                <section className="space-y-2.5">
-                  <div className="px-1">
+            <div className="border-b border-white/6 px-6 py-4">
+              <div className="flex items-center gap-3 rounded-[16px] border border-white/8 bg-white/[0.03] px-4 py-3">
+                <Search className="h-4 w-4 shrink-0 text-zinc-600" />
+                <input
+                  className="min-w-0 flex-1 bg-transparent text-[13px] text-zinc-100 outline-none placeholder:text-zinc-600"
+                  onChange={(event) => setWebCorePackageQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      submitWebCorePackageQuery();
+                    }
+                  }}
+                  placeholder="Search browser packages..."
+                  value={webCorePackageQuery}
+                />
+                <button
+                  className="inline-flex h-8 shrink-0 items-center rounded-[10px] border border-white/8 px-3 text-[12px] font-semibold text-zinc-500 transition-colors duration-200 hover:border-white/16 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-40"
+                  disabled={!webCorePackageQuery.trim()}
+                  onClick={submitWebCorePackageQuery}
+                  type="button"
+                >
+                  + add
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-6 py-2">
+              <div className="divide-y divide-white/6 pr-1">
+                <section className="py-4">
+                  <div>
                     <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Starter packs</p>
                   </div>
 
-                  <div className="grid gap-2">
+                  <div className="mt-3 divide-y divide-white/6">
                     {webCorePresetDefinitions.map((preset) => (
                       <button
                         key={preset.id}
-                        className="w-full rounded-2xl border border-white/6 bg-white/[0.02] px-3 py-3 text-left transition-all duration-300 hover:border-cyan-300/20 hover:bg-cyan-400/[0.06]"
+                        className="w-full py-3 text-left transition-colors duration-300 hover:text-white"
                         onClick={() => runWebCoreAction(() => applyWebCorePreset(preset.id))}
                         type="button"
                       >
@@ -2616,7 +3075,7 @@ export function PlaygroundShell() {
                             <p className="text-[12px] font-semibold text-white">{preset.label}</p>
                             <p className="mt-1 text-[10px] leading-relaxed text-zinc-500">{preset.description}</p>
                           </div>
-                          <span className="shrink-0 rounded-full border border-white/8 bg-white/[0.03] px-2 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-zinc-400">
+                          <span className="shrink-0 text-[9px] font-semibold uppercase tracking-[0.12em] text-cyan-200">
                             Load
                           </span>
                         </div>
@@ -2625,17 +3084,17 @@ export function PlaygroundShell() {
                   </div>
                 </section>
 
-                <section className="space-y-2.5">
-                  <div className="px-1">
+                <section className="py-4">
+                  <div>
                     <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Main files</p>
                   </div>
 
-                  <div className="grid gap-2">
+                  <div className="mt-3 divide-y divide-white/6">
                     <button
-                      className={`w-full rounded-xl px-2 py-2.5 text-left transition-all duration-300 ${
+                      className={`w-full py-3 text-left transition-all duration-300 ${
                         htmlWorkspace.activeFile === "markup"
-                          ? "bg-cyan-400/10"
-                          : "hover:bg-white/[0.05]"
+                          ? "text-white"
+                          : "text-zinc-300 hover:text-white"
                       }`}
                       onClick={() =>
                         runWebCoreAction(() => {
@@ -2654,12 +3113,12 @@ export function PlaygroundShell() {
                     </button>
 
                     <button
-                      className={`w-full rounded-xl px-2 py-2.5 text-left transition-all duration-300 ${
+                      className={`w-full py-3 text-left transition-all duration-300 ${
                         htmlWorkspace.enabled.styles
                           ? htmlWorkspace.activeFile === "styles"
-                            ? "bg-cyan-400/10"
-                            : "hover:bg-white/[0.05]"
-                          : "hover:bg-white/[0.05]"
+                            ? "text-white"
+                            : "text-zinc-300 hover:text-white"
+                          : "text-zinc-300 hover:text-white"
                       }`}
                       onClick={() =>
                         runWebCoreAction(() => {
@@ -2685,12 +3144,12 @@ export function PlaygroundShell() {
                     </button>
 
                     <button
-                      className={`w-full rounded-xl px-2 py-2.5 text-left transition-all duration-300 ${
+                      className={`w-full py-3 text-left transition-all duration-300 ${
                         htmlWorkspace.enabled.script
                           ? htmlWorkspace.activeFile === "script"
-                            ? "bg-cyan-400/10"
-                            : "hover:bg-white/[0.05]"
-                          : "hover:bg-white/[0.05]"
+                            ? "text-white"
+                            : "text-zinc-300 hover:text-white"
+                          : "text-zinc-300 hover:text-white"
                       }`}
                       onClick={() =>
                         runWebCoreAction(() => {
@@ -2717,13 +3176,13 @@ export function PlaygroundShell() {
                   </div>
                 </section>
 
-                <section className="space-y-2.5">
-                  <div className="px-1">
+                <section className="py-4">
+                  <div>
                     <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Extra files</p>
                   </div>
 
                   <button
-                    className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
+                    className="mt-3 flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-white transition-colors duration-300 hover:text-cyan-100"
                     onClick={() => runWebCoreAction(createCustomHtmlWorkspaceFile)}
                     type="button"
                   >
@@ -2732,59 +3191,27 @@ export function PlaygroundShell() {
                   </button>
                 </section>
 
-                <section className="space-y-2.5">
-                  <div className="px-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Packages</p>
-                    <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
-                      JavaScript imports use browser packages directly. CSS package imports also work here with syntax like{" "}
-                      <span className="font-semibold text-cyan-200">@import &quot;bootstrap&quot;;</span> or{" "}
-                      <span className="font-semibold text-cyan-200">@import &quot;tailwindcss&quot;;</span>.
-                    </p>
+                <section className="py-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-600">Pinned</p>
+                      <span className="text-[11px] text-zinc-600">{filteredWebCorePackages.length}</span>
+                    </div>
                   </div>
 
-                  <button
-                    className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
-                    onClick={() => runWebCoreAction(addHtmlWorkspacePackage)}
-                    type="button"
-                  >
-                    <Plus className="h-3.5 w-3.5 text-zinc-400" />
-                    Add package
-                  </button>
-
-                  <div className="grid gap-2">
-                    {webCoreSuggestedPackages.map((pkg) => (
-                      <button
-                        key={pkg.specifier}
-                        className="w-full rounded-xl border border-white/6 bg-white/[0.02] px-3 py-2.5 text-left transition-all duration-300 hover:border-cyan-300/20 hover:bg-cyan-400/[0.06]"
-                        onClick={() => runWebCoreAction(() => addSuggestedHtmlWorkspacePackage(pkg.specifier))}
-                        type="button"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="text-[12px] font-semibold text-white">{pkg.label}</p>
-                            <p className="mt-1 truncate text-[10px] text-zinc-500">{pkg.description}</p>
-                          </div>
-                          <span className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.12em] text-cyan-200">
-                            Quick add
-                          </span>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-
-                  {htmlWorkspace.packages.length > 0 ? (
-                    <div className="space-y-1">
-                      {htmlWorkspace.packages.map((pkg) => (
+                  {filteredWebCorePackages.length > 0 ? (
+                    <div className="mt-3 divide-y divide-white/6">
+                      {filteredWebCorePackages.map((pkg) => (
                         <div
                           key={pkg.id}
-                          className="flex items-center justify-between gap-3 rounded-xl px-2 py-2 transition-all duration-300 hover:bg-white/[0.04]"
+                          className="flex items-center justify-between gap-3 py-3"
                         >
                           <div className="min-w-0">
-                            <p className="truncate text-[12px] font-semibold text-white">{pkg.name}</p>
-                            <p className="truncate text-[10px] text-zinc-500">{pkg.specifier}</p>
+                            <p className="truncate text-[13px] font-medium text-zinc-100">{pkg.name}</p>
+                            <p className="mt-1 truncate text-[11px] text-zinc-500">{pkg.specifier}</p>
                           </div>
                           <button
-                            className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-500 transition-colors duration-300 hover:text-rose-200"
+                            className="shrink-0 text-[11px] font-medium text-zinc-500 transition-colors duration-200 hover:text-rose-200"
                             onClick={() => runWebCoreAction(() => removeHtmlWorkspacePackage(pkg.id))}
                             type="button"
                           >
@@ -2793,17 +3220,55 @@ export function PlaygroundShell() {
                         </div>
                       ))}
                     </div>
-                  ) : null}
+                  ) : (
+                    <p className="mt-4 text-[13px] leading-7 text-zinc-500">
+                      {normalizedWebCorePackageQuery ? "No pinned packages match this search." : "No packages pinned yet"}
+                    </p>
+                  )}
+
+                  <div className="mt-6 border-t border-white/6 pt-5">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-600">Suggested</p>
+                      <span className="text-[11px] text-zinc-600">
+                        {filteredWebCoreSuggestedPackages.length > 0 ? `${filteredWebCoreSuggestedPackages.length} found` : ""}
+                      </span>
+                    </div>
+
+                    {filteredWebCoreSuggestedPackages.length > 0 ? (
+                      <div className="mt-3 divide-y divide-white/6">
+                        {filteredWebCoreSuggestedPackages.map((pkg) => (
+                          <button
+                            key={pkg.specifier}
+                            className="w-full py-3 text-left transition-colors duration-200 hover:text-white"
+                            onClick={() => runWebCoreAction(() => addSuggestedHtmlWorkspacePackage(pkg.specifier))}
+                            type="button"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="text-[13px] font-medium text-zinc-100">{pkg.label}</p>
+                                <p className="mt-1 truncate text-[11px] text-zinc-500">{pkg.description}</p>
+                              </div>
+                              <span className="shrink-0 text-[11px] font-medium text-cyan-200">Add</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-4 text-[13px] leading-7 text-zinc-500">
+                        {normalizedWebCorePackageQuery ? "No suggested packages matched this search." : "Start adding packages for quicker imports."}
+                      </p>
+                    )}
+                  </div>
                 </section>
 
-                <section className="space-y-2.5">
-                  <div className="px-1">
+                <section className="py-4">
+                  <div>
                     <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Actions</p>
                   </div>
 
-                  <div className="grid gap-2">
+                  <div className="mt-3 space-y-1">
                     <button
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
+                      className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-white transition-colors duration-300 hover:text-cyan-100"
                       onClick={() => runWebCoreAction(duplicateCurrentHtmlWorkspaceFile)}
                       type="button"
                     >
@@ -2812,7 +3277,7 @@ export function PlaygroundShell() {
                     </button>
 
                     <button
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
+                      className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-white transition-colors duration-300 hover:text-cyan-100"
                       onClick={() => runWebCoreAction(renameHtmlWorkspaceFile)}
                       type="button"
                     >
@@ -2821,7 +3286,7 @@ export function PlaygroundShell() {
                     </button>
 
                     <button
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
+                      className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-white transition-colors duration-300 hover:text-cyan-100"
                       onClick={() => runWebCoreAction(downloadCurrentHtmlWorkspaceFile)}
                       type="button"
                     >
@@ -2831,7 +3296,7 @@ export function PlaygroundShell() {
 
                     {htmlWorkspace.enabled.styles ? (
                       <button
-                        className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
+                        className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-white transition-colors duration-300 hover:text-rose-100"
                         onClick={() => runWebCoreAction(() => disableHtmlWorkspaceFile("styles"))}
                         type="button"
                       >
@@ -2842,7 +3307,7 @@ export function PlaygroundShell() {
 
                     {htmlWorkspace.enabled.script ? (
                       <button
-                        className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-white transition-all duration-300 hover:bg-white/[0.05]"
+                        className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-white transition-colors duration-300 hover:text-rose-100"
                         onClick={() => runWebCoreAction(() => disableHtmlWorkspaceFile("script"))}
                         type="button"
                       >
@@ -2852,7 +3317,7 @@ export function PlaygroundShell() {
                     ) : null}
 
                     <button
-                      className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-cyan-100 transition-all duration-300 hover:bg-cyan-400/10"
+                      className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-cyan-100 transition-colors duration-300 hover:text-cyan-50"
                       onClick={() => {
                         void runWebCoreActionAsync(exportHtmlWorkspaceZip);
                       }}
@@ -2865,17 +3330,17 @@ export function PlaygroundShell() {
                 </section>
 
                 {!currentHtmlFile?.isBase ? (
-                  <section className="space-y-2.5">
-                    <div className="px-1">
+                  <section className="py-4">
+                    <div>
                       <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">Current extra file</p>
                     </div>
 
-                  <div className="grid gap-2">
+                  <div className="mt-3 space-y-1">
                     <button
-                      className={`flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold transition-all duration-300 ${
+                      className={`flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold transition-colors duration-300 ${
                         currentHtmlFile.includeInPreview
-                          ? "text-emerald-100 hover:bg-emerald-400/10"
-                          : "text-white hover:bg-white/[0.05]"
+                          ? "text-emerald-100 hover:text-emerald-50"
+                          : "text-white hover:text-cyan-100"
                       }`}
                       onClick={() => runWebCoreAction(toggleCurrentCustomFilePreview)}
                       type="button"
@@ -2885,7 +3350,7 @@ export function PlaygroundShell() {
                     </button>
 
                     <button
-                        className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left text-[13px] font-semibold text-rose-100 transition-all duration-300 hover:bg-rose-400/10"
+                        className="flex w-full items-center gap-3 py-2 text-left text-[13px] font-semibold text-rose-100 transition-colors duration-300 hover:text-rose-50"
                         onClick={() => runWebCoreAction(deleteCurrentCustomFile)}
                         type="button"
                       >
@@ -2897,6 +3362,24 @@ export function PlaygroundShell() {
                 ) : null}
               </div>
             </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-white/6 px-6 py-3 text-[12px]">
+              <span className="flex min-w-0 items-center gap-2 truncate text-zinc-500">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: `rgba(${lang.accentRgb},0.9)` }}
+                />
+                {lang.runtime}
+              </span>
+              <button
+                className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-cyan-200 transition-colors duration-200 hover:text-cyan-100"
+                onClick={closeWebCoreActions}
+                type="button"
+              >
+                Preview updates live
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -2906,6 +3389,29 @@ export function PlaygroundShell() {
         ::-webkit-scrollbar-track { background-color: #18181b; border-radius: 9999px; }
         ::-webkit-scrollbar-thumb { background-color: #3f3f46; border-radius: 9999px; }
         ::-webkit-scrollbar-thumb:hover { background-color: #52525b; }
+
+        @keyframes output-status-pulse {
+          0%, 100% { opacity: 0.78; transform: scale(1); }
+          50% { opacity: 1; transform: scale(1.08); }
+        }
+
+        .output-content::-webkit-scrollbar {
+          width: 4px;
+        }
+
+        .output-content::-webkit-scrollbar-track {
+          background: transparent;
+        }
+
+        .output-content::-webkit-scrollbar-thumb {
+          background: rgba(255,255,255,0.07);
+          border-radius: 9999px;
+        }
+
+        .output-content {
+          scrollbar-color: rgba(255,255,255,0.07) transparent;
+          scrollbar-width: thin;
+        }
       `}</style>
       <div className="pointer-events-none absolute inset-0 overflow-hidden bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:24px_24px]">
         <div className="absolute top-[10%] -left-[10%] h-[60%] w-[50%] rounded-full bg-fuchsia-600/10 blur-[140px]" />
@@ -2925,11 +3431,14 @@ export function PlaygroundShell() {
                 CodeOrbit
               </Link>
               <span className="text-zinc-700">/</span>
-              <span className="truncate text-[13px] font-medium text-zinc-400">Playground</span>
+              <span className="truncate text-[15px] font-semibold tracking-[0.015em] text-zinc-200 [font-family:var(--font-display)]">
+                Playground
+              </span>
+              <span className="text-zinc-600">·</span>
+              <span className="truncate text-[13px] font-medium tracking-[0.035em] text-zinc-400 [font-family:var(--font-display)]">
+                {editorContextLabel}
+              </span>
             </div>
-            <p className="mt-1 truncate text-[11px] text-zinc-500">
-              {editorFilename} · {editorContextLabel}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:justify-start">
@@ -2953,7 +3462,11 @@ export function PlaygroundShell() {
             {remoteExecutionLanguages.includes(activeLang) && activeRuntimeLanguage ? (
               <button
                 ref={runtimeDependenciesButtonRef}
-                className="inline-flex h-9 items-center gap-2 rounded-full border border-white/8 bg-white/[0.03] px-3.5 text-[11px] font-medium text-zinc-300 transition-colors duration-200 hover:border-white/16 hover:bg-white/[0.05] hover:text-white"
+                className={`inline-flex h-9 items-center gap-2 rounded-full px-3.5 text-[11px] font-medium transition-colors duration-200 ${
+                  isRuntimeDependenciesOpen
+                    ? "border border-white/14 bg-white/[0.06] text-white"
+                    : "border border-white/8 bg-white/[0.03] text-zinc-300 hover:border-white/16 hover:bg-white/[0.05] hover:text-white"
+                }`}
                 onClick={toggleRuntimeDependencies}
                 type="button"
               >
@@ -3005,9 +3518,9 @@ export function PlaygroundShell() {
 
       <div className="relative z-10 flex-1 overflow-hidden">
         <PanelGroup direction="horizontal" className="h-full w-full">
-          <Panel defaultSize={60} minSize={30} className="flex h-full min-w-0">
+          <Panel defaultSize={60} minSize={26} className="flex h-full min-w-0 min-h-0">
             <PanelShell className="flex w-full min-h-0 min-w-0 flex-col border-r border-white/[0.05]">
-              <div className="flex min-h-[50px] items-center justify-between border-b border-white/[0.08] bg-black/20 px-3 py-2 sm:px-4">
+              <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-black/20 px-3 py-2 sm:px-4">
                 {activeLang === "html" ? (
                   <>
                     <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
@@ -3077,15 +3590,22 @@ export function PlaygroundShell() {
                     </div>
 
                   </>
-                ) : (
-                  <>
-                    <div className="inline-flex items-center gap-2 rounded-md border border-white/[0.06] bg-white/[0.03] px-3 py-1 text-[12px] font-medium text-white shadow-sm">
-                      <FileCode2 className="h-4 w-4 text-purple-400" />
-                      Editor
-                    </div>
-                    <div className="text-[11px] text-zinc-500" style={{ fontFamily: editorFontStack }}>{editorFilename}</div>
-                  </>
-                )}
+	                ) : (
+	                  <>
+	                    <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-1.5 py-1 pr-3 text-[12px] font-medium text-white shadow-[0_8px_22px_rgba(0,0,0,0.16)]">
+	                      <span className="flex h-6 w-6 items-center justify-center rounded-full border border-emerald-300/14 bg-[linear-gradient(135deg,rgba(16,185,129,0.18),rgba(96,165,250,0.1))] text-emerald-100">
+	                        <FileCode2 className="h-3.5 w-3.5" />
+	                      </span>
+	                      <span className="tracking-[0.01em]">Editor</span>
+	                    </div>
+	                    <div
+	                      className="hidden rounded-full border border-white/[0.06] bg-white/[0.02] px-3 py-1 text-[11px] font-medium text-emerald-300/90 sm:block"
+	                      style={{ fontFamily: editorFontStack }}
+	                    >
+	                      {editorFilename}
+	                    </div>
+	                  </>
+	                )}
               </div>
 
               <div className="min-h-0 min-w-0 flex-1 overflow-hidden bg-black/10">
@@ -3180,11 +3700,15 @@ export function PlaygroundShell() {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] bg-black/20 px-3 py-2 sm:px-4">
-                <div className="flex items-center gap-2 text-[10px] text-zinc-500 sm:text-[10.5px]">
-                  <Keyboard className="h-3.5 w-3.5 text-zinc-500" />
-                  <span className="font-semibold uppercase tracking-[0.16em]">Editor Font</span>
-                  <span className="hidden text-zinc-600 sm:inline">{selectedEditorFont.preview}</span>
+              <div className="flex min-h-[58px] flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] bg-black/20 px-3 py-2 sm:px-4">
+                <div className="flex min-w-0 items-center gap-3 font-sans">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/[0.06] bg-white/[0.03] text-zinc-300">
+                    <Keyboard className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-[11px] font-semibold tracking-[0.01em] text-zinc-200">Editor font</p>
+                    <p className="truncate text-[10.5px] text-zinc-500">{selectedEditorFont.preview}</p>
+                  </div>
                 </div>
 
                 <div className="relative min-w-[180px] max-w-full rounded-full border border-white/[0.06] bg-white/[0.03] px-3 py-1.5 transition-all duration-300 hover:border-white/[0.12]">
@@ -3218,53 +3742,52 @@ export function PlaygroundShell() {
             <span className="pointer-events-none absolute inset-y-0 left-1/2 w-4 -translate-x-1/2 bg-transparent" />
           </PanelResizeHandle>
 
-          <Panel defaultSize={40} minSize={20} className="flex h-full min-w-0">
+          <Panel defaultSize={40} minSize={18} className="flex h-full min-w-0 min-h-0">
             <PanelShell
-              className="flex h-full w-full min-h-0 min-w-0 flex-col border-l border-white/[0.07] bg-[#0f1623] text-slate-100"
+              className="flex h-full w-full min-h-0 min-w-0 flex-col border-l border-white/[0.05] bg-[#0b0d12] text-slate-100"
               style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: "12.5px" }}
             >
-              <div className="flex h-[38px] items-center gap-1 border-b border-white/[0.07] bg-[#0f1623] px-4">
-                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto font-sans [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-                    {([
-                      { id: "output", label: "Output", Icon: TerminalSquare },
-                      { id: "errors", label: "Errors", Icon: AlertTriangle },
-                      { id: "input", label: "Input", Icon: Keyboard },
-                    ] as const).map(({ id, label, Icon }) => {
-                      const active = activeTab === id;
+	              <div className="flex min-h-[54px] flex-wrap items-center gap-2 border-b border-white/[0.08] bg-black/20 px-3 py-2 sm:px-4">
+	                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto font-sans [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+	                  {([
+	                    { id: "output", label: "Output", Icon: TerminalSquare },
+	                    { id: "errors", label: "Errors", Icon: AlertTriangle },
+	                    { id: "input", label: "Input", Icon: Keyboard },
+	                  ] as const).map(({ id, label, Icon }) => {
+	                    const active = activeTab === id;
 
-                      return (
-                        <button
-                          key={id}
-                          className={`relative shrink-0 rounded-[6px] px-3 py-[5px] text-[12px] font-medium transition-all duration-150 ${
-                            active
-                              ? "bg-[#161d2e] text-[#e8edf5]"
-                              : "text-[#8b9ab5] hover:text-[#e8edf5]"
-                          }`}
-                          onClick={() => setActiveTab(id)}
-                          type="button"
-                        >
-                          <span className="relative z-10 inline-flex items-center gap-1.5">
-                            <Icon className={`h-3.5 w-3.5 ${active ? "text-[#e8edf5]" : "text-[#8b9ab5]"}`} />
-                            {label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                </div>
+	                    return (
+	                      <button
+	                        key={id}
+	                        className={`relative shrink-0 rounded-full border px-3.5 py-1.5 text-[12px] font-medium transition-all duration-150 ${
+	                          active
+	                            ? "border-white/[0.1] bg-white/[0.08] text-white shadow-[0_8px_18px_rgba(0,0,0,0.18)]"
+	                            : "border-white/[0.06] bg-white/[0.02] text-zinc-400 hover:border-white/[0.12] hover:bg-white/[0.05] hover:text-zinc-200"
+	                        }`}
+	                        onClick={() => setActiveTab(id)}
+	                        type="button"
+	                      >
+	                        <span className="relative z-10 inline-flex items-center gap-1.5">
+	                          <Icon className={`h-3.5 w-3.5 ${active ? "text-white" : "text-zinc-500"}`} />
+	                          {label}
+	                        </span>
+	                      </button>
+	                    );
+	                  })}
+	                </div>
 
-                  <button
-                    className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-white/[0.07] bg-[#111827] px-[10px] py-1 font-sans text-[11px] font-medium text-[#8b9ab5] transition-all duration-150 hover:border-[rgba(99,179,237,0.25)] hover:text-[#e8edf5]"
-                    onClick={handleReset}
-                    type="button"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Reset
-                  </button>
-
-                {execTimeMs !== null ? <span className="ml-2 shrink-0 text-[11px] text-zinc-500">{execTimeMs}ms</span> : null}
+	                  <button
+	                    className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 font-sans text-[11px] font-medium text-zinc-300 transition-all duration-150 hover:border-white/[0.14] hover:bg-white/[0.05] hover:text-white"
+	                    onClick={handleReset}
+	                    type="button"
+	                  >
+	                    <RotateCcw className="h-3.5 w-3.5" />
+	                    Reset
+	                  </button>
+                {execTimeMs !== null ? <span className="ml-2 hidden shrink-0 text-[11px] text-zinc-600 sm:inline">{execTimeMs}ms</span> : null}
               </div>
 
-            <div className="min-h-0 flex-1 overflow-auto">
+            <div className="min-h-0 flex-1 overflow-auto bg-[#0b0d12]">
               {activeTab === "output" ? (
                 renderOutput()
               ) : activeTab === "errors" ? (
@@ -3311,6 +3834,23 @@ export function PlaygroundShell() {
                   />
                 </div>
               )}
+            </div>
+            <div className="flex min-h-[58px] flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] bg-black/20 px-3 py-2 sm:px-4">
+              <div className="flex min-w-0 items-center gap-3 font-sans">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/[0.06] bg-white/[0.03]">
+                  <TerminalSquare className={`h-3.5 w-3.5 ${outputFooterToneClass}`} />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-[11px] font-semibold tracking-[0.01em] text-zinc-200">{outputFooterLabel}</p>
+                  <p className="truncate text-[10.5px] text-zinc-500">{outputFooterNote}</p>
+                </div>
+              </div>
+
+              <div
+                className={`rounded-full border px-3 py-1 text-[10px] font-semibold tracking-[0.08em] ${outputFooterPillClass}`}
+              >
+                {outputFooterPill}
+              </div>
             </div>
             </PanelShell>
           </Panel>
